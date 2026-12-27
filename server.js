@@ -1,6 +1,6 @@
 // Сервер игры: отдаёт index.html и пересылает данные между игроками
 const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws');
-const crypto=require('crypto'),{DatabaseSync}=require('node:sqlite');
+const {DatabaseSync}=require('node:sqlite');
 // учёт игроков: id аккаунта = статик
 const db=new DatabaseSync(process.env.DB_PATH||path.join(__dirname,'tavern.db'));
 db.exec('CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY AUTOINCREMENT,nick TEXT NOT NULL,nick_key TEXT NOT NULL UNIQUE,salt TEXT NOT NULL,hash TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,last_login TEXT)');
@@ -36,14 +36,10 @@ function auth(ws,d){
  const no=err=>out(ws,{t:'auth',ok:false,err});
  if(ws.acc||Date.now()-(ws.tried||0)<1000)return;ws.tried=Date.now();
  if(!ready)return no('Список игроков ещё загружается, попробуй через минуту');
- const nick=String(d.n||'').replace(/[^\p{L}\p{N}_ -]/gu,'').trim().slice(0,16),pw=d.pw;
- if(!nick||typeof pw!=='string'||pw.length<4||pw.length>64)return no('Нужен ник и пароль от 4 символов');
+ const nick=String(d.n||'').replace(/[^\p{L}\p{N}_ -]/gu,'').trim().slice(0,16);
+ if(!nick)return no('Введи ник');
  const key=nick.toLowerCase(),find=db.prepare('SELECT * FROM accounts WHERE nick_key=?');let a=find.get(key);
- const salt=a&&a.salt?a.salt:crypto.randomBytes(16).toString('hex'),hash=crypto.scryptSync(pw,salt,32);
- if(!a){db.prepare('INSERT INTO accounts(nick,nick_key,salt,hash) VALUES(?,?,?,?)').run(nick,key,salt,hash.toString('hex'));a=find.get(key);saveList()}
- // ник из списка после перезапуска: пароль задаётся заново при первом входе
- else if(!a.hash)db.prepare('UPDATE accounts SET salt=?,hash=? WHERE id=?').run(salt,hash.toString('hex'),a.id)
- else if(!crypto.timingSafeEqual(hash,Buffer.from(a.hash,'hex')))return no('Неверный пароль для этого ника');
+ if(!a){db.prepare("INSERT INTO accounts(nick,nick_key,salt,hash) VALUES(?,?,'','')").run(nick,key);a=find.get(key);saveList()}
  if([...players.values()].some(o=>o.acc&&o.acc.id===a.id))return no('Этот ник уже в игре');
  db.prepare('UPDATE accounts SET last_login=CURRENT_TIMESTAMP WHERE id=?').run(a.id);
  const peers=[...players].filter(([,o])=>o.acc).map(([id])=>id);
@@ -57,6 +53,7 @@ wss.on('connection',ws=>{
   if(!d)return;if(d.t==='auth')return auth(ws,d);if(!ws.acc)return;
   if(d.t==='rtc'){const to=players.get(d.to);if(to&&to.acc&&to!==ws)out(to,{t:'rtc',from:id,sdp:d.sdp,ice:d.ice});return}
   if(m.length>1024)return;
+  if(d.t==='ping')return out(ws,{t:'pong',c:+d.c||0});
   if(d&&d.t==='admin'){ws.admin=!!ADMIN&&d.pw===ADMIN;return out(ws,{t:'admin',ok:ws.admin})}
   if(d&&d.t==='chat'){const now=Date.now();if(typeof d.m!=='string'||now-(ws.said||0)<800)return;ws.said=now;
    return all({t:'chat',from:id,n:ws.acc.nick,st:ws.acc.id,m:d.m.slice(0,100)},id)}
