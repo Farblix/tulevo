@@ -1,8 +1,10 @@
 // Сервер игры: отдаёт index.html и пересылает данные между игроками
 const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws');
 const server=http.createServer((req,res)=>{
- if(!['/','/index.html'].includes(req.url.split('?')[0])){res.writeHead(404);return res.end()}
- res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});fs.createReadStream(path.join(__dirname,'index.html')).pipe(res)});
+ const url=req.url.split('?')[0],name=url==='/'?'index.html':url.slice(1);
+ const type={'index.html':'text/html; charset=utf-8','whistle.mp3':'audio/mpeg'}[name],file=path.join(__dirname,name);
+ if(!type||!fs.existsSync(file)){res.writeHead(404);return res.end()}
+ res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-cache'});fs.createReadStream(file).pipe(res)});
 const wss=new WebSocketServer({server,maxPayload:512}),players=new Map();let next=1;
 const out=(ws,d)=>{if(ws.readyState===1)ws.send(JSON.stringify(d))};
 function all(d,skip){for(const [id,ws] of players)if(id!==skip)out(ws,d)}
