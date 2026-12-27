@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Тулево</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font:bold 18px Impact,"Arial Narrow",sans-serif;color:#eadfc4}
+#wrap{position:relative;width:min(100vw,177.78vh);aspect-ratio:16/9;margin:auto;top:50%;transform:translateY(-50%)}
+canvas{width:100%;height:100%;display:block}
+.ui{position:absolute;text-shadow:2px 2px 0 #000;pointer-events:none}
+#stats{right:2%;top:3%;width:22%;text-align:right;font-size:1.3em}
+.bar{height:.6em;border:3px solid #000;margin:4px 0;background:#3338}.bar i{display:block;height:100%}
+#clock{font-size:2em;color:#fff}
+#cross{left:50%;top:44%;width:5px;height:5px;margin:-3px;background:#fff;box-shadow:0 0 2px 1px #000;border-radius:50%}
+#start input,#start button{font:inherit;padding:8px 12px;margin:4px}#start button{cursor:pointer}
+[hidden]{display:none!important}
+#hurt{inset:0;background:#c0000055;display:none}
+#ammo{right:2%;top:22%;font-size:1.5em;text-align:right}
+#fx{left:2%;top:3%;color:#ffd23f}
+#inv{left:2%;bottom:3%;font-size:.9em}
+#start{position:absolute;inset:0;display:grid;place-content:center;text-align:center;background:#1a0904d9}
+#start h1{font-size:4em;margin:0;color:#ff5a3c}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="c" ></canvas>
+<div class="ui" id="hurt"></div><div class="ui" id="cross"></div><div class="ui" id="stats"></div><div class="ui" id="ammo"></div>
+<div class="ui" id="fx"></div><div class="ui" id="inv"></div>
+<div id="start"><div><h1>Тулево</h1>
+<div id="cookie">Сайт сохраняет в cookie твоё согласие и ник.<br><button id="ok">Принять cookie</button></div>
+<div id="menu" hidden><input id="nick" maxlength="16" placeholder="Твой ник"><br>
+<button id="play">Играть</button>
+<p id="status"></p>WASD: бег. Мышь или стрелки: обзор. ЛКМ: огонь. Пробел: прыжок.<br>R: перезарядка. 5: броня. 7: запивка. 8: спанк. Esc: меню.</div>
+</div></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// Все правила игры здесь. Для онлайна эти же числа должен проверять сервер.
+const CFG={dmg:[12,14],resist:7,both:[4,5],hp:100,spankHeal:80,fx:120,armor:100,armorCd:5,mag:30,fireMs:80,reload:2000,items:{5:5,7:3,8:3}};
+const $=id=>document.getElementById(id),cv=$('c');
+const rnd=(a,b)=>a+Math.floor(Math.random()*(b-a+1));
+
+// Карта: длинная трасса с бетонными блоками
+const MW=15,MH=32,map=[];
+for(let y=0;y<MH;y++){map[y]=[];for(let x=0;x<MW;x++){
+ map[y][x]=(x==0||x==MW-1||y==0||y==MH-1)?1:0;}}
+for(const [y,t,xs] of[[6,2,[2,3,11,12]],[10,3,[6,7,8]],[15,2,[3,4,10,11]],[16,3,[7]],[18,3,[1,13]],[21,3,[5,6,9]],[25,2,[2,3,11,12]]])for(const x of xs)map[y][x]=t;
+const HT=[0,1.1,.8,2.2],cell=(x,y)=>(map[y|0]||[])[x|0]??1;
+const solid=(x,y)=>(map[y|0]||[])[x|0]!==0;
+
+let P,bots,keys={},firing=false,lastShot=0,reloadEnd=0,flash=0,hurt=0,msg='',msgT=0,running=false,kills=0,deaths=0;
+var online=true;
+function spawn(){P={x:7.5,y:online?[2.5,8.5,13.5,23.5,29.5][rnd(0,4)]:2.5,a:Math.PI/2,p:0,z:0,vz:0,since:99,hp:CFG.hp,ar:0,ammo:CFG.mag,inv:{...CFG.items},spank:0,drink:0};reloadEnd=0}
+
+spawn();bots=[];
+
+const say=s=>{msg=s;msgT=2};
+function use(n){
+ if(!P.inv[n])return say('Закончилось');
+ if(n==5){if(P.ar>=CFG.armor)return;if(P.ar>0&&P.since<CFG.armorCd)return say('Броня подбита, подожди');P.ar=CFG.armor;say('Броня надета')}
+ if(n==7){if(P.drink>0)return say('Запивка ещё действует');P.drink=CFG.fx;say('Запивка')}
+ if(n==8){if(P.spank>0)return say('Спанк ещё действует');P.spank=CFG.fx;P.hp=Math.min(CFG.hp,P.hp+CFG.spankHeal);say('Спанк: +80 HP')}
+ P.inv[n]--}
+function damage(from){
+ P.since=0;
+ const s=P.spank>0,d=P.drink>0;
+ let v=s&&d?rnd(...CFG.both):s||d?CFG.resist:rnd(...CFG.dmg);
+ const a=Math.min(P.ar,v);P.ar-=a;P.hp-=v-a;hurt=.25;
+ if(P.hp<=0){deaths++;if(from)send({t:'kill',to:from});spawn();say('Тебя убили')}}
+
+function move(o,dx,dy){const r=.22,solid=(x,y)=>{const v=cell(x,y);return v&&!(v==2&&o.z>.7)};
+ if(!solid(o.x+dx+Math.sign(dx)*r,o.y))o.x+=dx;
+ if(!solid(o.x,o.y+dy+Math.sign(dy)*r))o.y+=dy}
+
+let camD=2.6;
+function shoot(now){
+ if(reloadEnd||now-lastShot<CFG.fireMs)return;
+ if(!P.ammo)return reload(now);
+ P.ammo--;lastShot=now;flash=.05;
+ const dx=Math.cos(P.a),dy=Math.sin(P.a),ox=P.x-dy*SH,oy=P.y+dx*SH,h=f=>1.45+P.z+Math.tan(P.p)*(f+camD);
+ let best=null,bd=1e9;
+ for(const b of bots){const rx=b.x-ox,ry=b.y-oy,f=rx*dx+ry*dy,z=h(f)-b.z;
+  if(f>0&&f<bd&&Math.abs(ry*dx-rx*dy)<.33&&z>0&&z<1.85){best=b;bd=f}}
+ if(!best)return;
+ for(let t=.3;t<bd;t+=.1)if(h(t)<HT[cell(ox+dx*t,oy+dy*t)])return;
+ send({t:'hit',to:best.id})}
+function reload(now){if(!reloadEnd&&P.ammo<CFG.mag)reloadEnd=now+CFG.reload}
+
+function update(dt,now){
+ const c=Math.cos(P.a),s=Math.sin(P.a);
+ let f=(keys.KeyW?1:0)-(keys.KeyS?1:0),r=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+ const k=3.8*dt/(Math.hypot(f,r)||1);move(P,(c*f-s*r)*k,(s*f+c*r)*k);
+ P.since+=dt;
+ P.spank=Math.max(0,P.spank-dt);P.drink=Math.max(0,P.drink-dt);
+ if(reloadEnd&&now>=reloadEnd){P.ammo=CFG.mag;reloadEnd=0}
+ if(firing)shoot(now);
+ const g=cell(P.x,P.y)==2?.8:0;P.vz-=14*dt;P.z+=P.vz*dt;if(P.z<=g){P.z=g;P.vz=0;if(keys.Space)P.vz=5}
+ P.a+=((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0))*2.5*dt;
+}
+
+const SH=.6,T=THREE;
+const R=new T.WebGLRenderer({canvas:cv,antialias:true});R.setSize(1280,720,false);R.shadowMap.enabled=true;
+const scene=new T.Scene();scene.background=new T.Color('#8fc4ea');scene.fog=new T.Fog('#d9c7a3',35,90);
+const cam=new T.PerspectiveCamera(68,16/9,.1,100);cam.setViewOffset(1280,720,0,43,1280,720);
+scene.add(new T.HemisphereLight('#cfe6ff','#8a6f4d',.75));
+const sun=new T.DirectionalLight('#ffe2b0',.8);sun.position.set(-8,30,10);sun.target.position.set(7,0,28);
+Object.assign(sun.shadow.camera,{left:-32,right:32,top:32,bottom:-32,far:90});sun.shadow.mapSize.set(2048,2048);sun.castShadow=true;scene.add(sun,sun.target);
+function box(par,w,h,d,col,x,y,z,o){const m=new T.Mesh(new T.BoxGeometry(w,h,d),new T.MeshLambertMaterial({color:col,...o}));
+ m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;par.add(m);return m}
+function paint(w,h,fn){const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d'));return new T.CanvasTexture(c)}
+function noise(t,w,h){for(let i=0;i<w*h/12;i++){t.fillStyle=Math.random()<.5?'#0002':'#fff1';t.fillRect(Math.random()*w,Math.random()*h,2,2)}}
+const road=paint(512,512,t=>{t.fillStyle='#55565a';t.fillRect(0,0,512,512);noise(t,512,512);
+ t.fillStyle='#e8c33a';t.fillRect(250,0,4,512);t.fillRect(260,0,4,512);
+ t.fillStyle='#ddd';for(const x of[20,488])t.fillRect(x,0,5,512);for(let y=0;y<512;y+=128){t.fillRect(135,y,5,70);t.fillRect(372,y,5,70)}});
+road.wrapT=T.RepeatWrapping;road.repeat.y=MH/13;road.anisotropy=8;
+function ground(w,d,o,y){const m=new T.Mesh(new T.PlaneGeometry(w,d),new T.MeshLambertMaterial(o));m.rotation.x=-Math.PI/2;m.position.set(MW/2,y,MH/2);m.receiveShadow=true;scene.add(m)}
+ground(MW-2,MH-2,{map:road},0);ground(120,140,{color:'#c2a878'},-.02);
+map.forEach((row,y)=>row.forEach((v,x)=>{if(v==1)box(scene,1,1.1,1,'#b9b3a4',x+.5,.55,y+.5);
+ if(v==2){box(scene,1,.8,1,'#a8a39a',x+.5,.4,y+.5);box(scene,1.02,.12,1.02,'#e0a91b',x+.5,.68,y+.5)}
+ if(v==3){box(scene,1,2.2,1,y%2?'#a8432e':'#2f6d8c',x+.5,1.1,y+.5);for(const k of[-.3,0,.3])box(scene,.08,2,1.04,'#0006',x+.5+k,1.1,y+.5,{transparent:true,opacity:.25})}}));
+const wins=['#d8a26a','#c9c2b0','#a85f4a'].map(c=>paint(128,256,t=>{t.fillStyle=c;t.fillRect(0,0,128,256);noise(t,128,256);
+ for(let y=16;y<230;y+=40)for(let x=12;x<110;x+=38){t.fillStyle='#eee';t.fillRect(x-2,y-2,26,28);t.fillStyle='#34495c';t.fillRect(x,y,22,24)}}));
+for(let z=3,i=0;z<MH;z+=8,i++)for(const x of[-5,MW+5]){const h=5+(i*7+(x>0?3:0))%6;box(scene,5,h,6,'#fff',x,h/2,z,{map:wins[i%3]});
+ const px=x<0?-1:MW+1;box(scene,.3,4,.3,'#7a5a34',px,2,z+4);
+ for(let k=0;k<6;k++){const l=box(scene,1.8,.06,.45,'#3f7d32',px,4,z+4);l.rotation.order='YZX';l.rotation.set(0,k*1.047,-.35);l.translateX(.8)}}
+
+// G36C: ствольная коробка, планка, цевьё, прозрачный магазин, складной приклад
+function g36(){const w=new T.Group(),b=(x,y,z,W,H,D,c,o)=>box(w,W,H,D,c||'#1c1d21',x,y,z,o);
+ b(0,0,0,.09,.13,.4);b(0,.11,.04,.05,.03,.46);b(0,.15,-.08,.06,.07,.09);b(0,-.01,.3,.1,.1,.22,'#2b2c31');
+ b(0,.01,.46,.04,.04,.14);b(0,.01,.55,.055,.055,.06,'#111');
+ b(0,-.16,.09,.06,.22,.1,'#8a7740',{transparent:true,opacity:.75}).rotation.x=-.25;
+ b(0,-.11,-.09,.06,.14,.07).rotation.x=.3;b(0,.03,-.32,.04,.04,.26);b(0,-.07,-.32,.04,.03,.26);b(0,-.02,-.46,.07,.18,.04);
+ const f=b(0,.01,.64,.14,.14,.1,'#ffd23f',{emissive:'#ff9a00'});f.visible=false;w.flash=f;return w}
+function man(shirt,pants){const m=new T.Group(),skin='#b97e55';
+ box(m,.5,.6,.28,shirt,0,1.12,0);box(m,.28,.28,.28,skin,0,1.6,0);box(m,.3,.09,.3,'#1d130c',0,1.77,0);
+ m.legs=[-.13,.13].map(x=>{const l=new T.Group();l.position.set(x,.82,0);box(l,.2,.72,.22,pants,0,-.36,0);box(l,.22,.12,.3,'#eee',0,-.76,.04);m.add(l);return l});
+ for(const [x,z,ry] of[[-.3,.2,.35],[.31,.12,-.1]]){box(m,.14,.14,.34,shirt,x,1.28,z-.06).rotation.y=ry;box(m,.11,.11,.24,skin,x*.7,1.24,z+.2).rotation.y=ry*2}
+ m.gun=g36();m.gun.position.set(.12,1.24,.38);m.add(m.gun);scene.add(m);return m}
+const me=man('#e9e9e4','#3b557d');
+function pose(m,x,z,a,walk,up){m.position.set(x,up||0,z);m.rotation.y=Math.atan2(Math.cos(a),Math.sin(a));
+ const k=walk?Math.sin(performance.now()/90)*.6:0;m.legs[0].rotation.x=k;m.legs[1].rotation.x=-k}
+function tag(n){const m=new T.Sprite(new T.SpriteMaterial({map:paint(256,48,t=>{t.font='bold 32px Arial';t.textAlign='center';
+ t.lineWidth=5;t.strokeText(n,128,34);t.fillStyle='#fff';t.fillText(n,128,34)})}));m.scale.set(1.6,.3,1);m.position.y=2.1;return m}
+function render(){
+ const dx=Math.cos(P.a),dy=Math.sin(P.a),sx=P.x-dy*SH,sz=P.y+dx*SH;
+ pose(me,P.x,P.y,P.a,running&&(keys.KeyW||keys.KeyA||keys.KeyS||keys.KeyD),P.z);me.gun.flash.visible=flash>0;
+ bots.forEach((b,i)=>{if(!b.m){b.m=man(online?'#8a2430':i%2?'#5b2a86':'#2f7a3a','#2a2a2e');if(b.nick)b.m.add(tag(b.nick))}
+  const m=b.m;m.visible=!b.dead;m.gun.flash.visible=!!b.shot;
+  pose(m,b.x,b.y,b.a,b.walk,b.z)});
+ let d=.3;while(d<2.6&&!(cell(sx-dx*(d+.3),sz-dy*(d+.3))&1))d+=.1;
+ camD=d;
+ cam.position.set(sx-dx*d,1.45+P.z,sz-dy*d);cam.lookAt(sx+dx*6,1.45+P.z+Math.tan(P.p)*(6+d),sz+dy*6);
+ R.render(scene,cam)}
+
+const mmss=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+function hud(){
+ const t=new Date(),bar=(v,c)=>`<div class="bar"><i style="width:${Math.max(0,v)}%;background:${c}"></i></div>`;
+ $('stats').innerHTML=`<div id="clock">${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}</div>`+
+  `Броня ${P.ar}${bar(P.ar,'#e8e8e8')}HP ${Math.ceil(P.hp)}${bar(P.hp,'#c4202a')}`;
+ $('ammo').textContent=reloadEnd?'Перезарядка':`G36C ${P.ammo} / ${CFG.mag}`;
+ $('fx').innerHTML=(P.ar>0&&P.ar<CFG.armor&&P.since<CFG.armorCd?`Смена брони через ${Math.ceil(CFG.armorCd-P.since)} с<br>`:'')+(P.spank?`Спанк ${mmss(Math.ceil(P.spank))}<br>`:'')+(P.drink?`Запивка ${mmss(Math.ceil(P.drink))}<br>`:'')+(msgT>0?msg:'');
+ $('inv').innerHTML=`${up?'В лобби: '+(bots.length+1):'Подключение...'}<br>[5] броня: ${P.inv[5]}<br>[7] запивка: ${P.inv[7]}<br>[8] спанк: ${P.inv[8]}<br>Убийства: ${kills}, смерти: ${deaths}`}
+
+let last=performance.now();
+function loop(now){const dt=Math.min(.05,(now-last)/1000);last=now;
+ if(running||online){update(dt,now);flash-=dt;hurt-=dt;msgT-=dt}
+ render();$('hurt').style.display=hurt>0?'block':'none';
+ hud();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+
+// Игра стартует даже там, где захват мыши запрещён
+let locked=false;
+function setRun(v){running=v;$('start').style.display=v?'none':'grid';keys={};firing=false}
+function lock(){const no=()=>say('Мышь не захвачена: кликни ещё раз');
+ try{const p=cv.requestPointerLock();if(p)p.catch(no)}catch(e){no()}}
+document.addEventListener('pointerlockchange',()=>{const was=locked;locked=document.pointerLockElement===cv;if(was&&!locked)setRun(false)});
+addEventListener('mousemove',e=>{if(!running||!(locked||e.buttons))return;
+ P.a+=e.movementX*.0025;P.p=Math.max(-.45,Math.min(.45,P.p-e.movementY*.002))});
+
+// Куки: без согласия меню не показывается
+const getC=k=>(document.cookie.match('(?:^|; )'+k+'=([^;]*)')||[])[1];
+const setC=(k,v)=>document.cookie=`${k}=${v}; max-age=31536000; path=/; SameSite=Lax`;
+const clean=n=>String(n||'').replace(/[^\p{L}\p{N}_ -]/gu,'').trim().slice(0,16)||'Игрок';
+let agreed=false,nick='Игрок';
+function saveNick(){nick=clean($('nick').value);if(!agreed)return;setC('nick',encodeURIComponent(nick));
+ $('status').textContent=getC('nick')?'Ник сохранён в cookie: '+nick:'Браузер не сохраняет cookie. Открой игру как сайт (https), а не файл с диска.'}
+function accept(){agreed=true;setC('ok',1);$('cookie').hidden=true;$('menu').hidden=false}
+$('ok').onclick=accept;
+try{$('nick').value=decodeURIComponent(getC('nick')||'')}catch(e){}
+if(getC('ok'))accept();
+$('nick').oninput=()=>{if($('nick').value.trim())saveNick()};
+
+// Подключение к серверу на том же сайте
+let ws,up=false,started=false;const players={};
+function send(d){if(up&&ws.readyState==1)ws.send(JSON.stringify(d))}
+function recv(d){
+ let b=players[d.from];
+ if(d.t=='s'){if(![d.x,d.y,d.a,d.z].every(Number.isFinite))return;
+  if(!b){b=players[d.from]={id:d.from,nick:clean(d.n)};bots.push(b)}
+  Object.assign(b,{x:d.x,y:d.y,z:d.z,a:d.a,walk:!!d.w,shot:!!d.f,dead:0,seen:Date.now()})}
+ if(d.t=='bye')drop(d.from);
+ if(d.t=='hit')damage(d.from);
+ if(d.t=='kill'){kills++;say('Ты убил '+(b?b.nick:'игрока'))}}
+function drop(id){const b=players[id];if(!b)return;scene.remove(b.m);bots.splice(bots.indexOf(b),1);delete players[id]}
+function tick(){
+ send({t:'s',n:nick,x:P.x,y:P.y,z:P.z,a:P.a,w:!!(keys.KeyW||keys.KeyA||keys.KeyS||keys.KeyD),f:flash>0});
+ for(const id in players)if(Date.now()-players[id].seen>5000)drop(id)}
+function connect(){
+ ws=new WebSocket((location.protocol=='https:'?'wss://':'ws://')+location.host);
+ ws.onopen=()=>{up=true};
+ ws.onmessage=e=>recv(JSON.parse(e.data));
+ ws.onclose=()=>{up=false;for(const id in players)drop(id);setTimeout(connect,2000)}}
+$('play').onclick=()=>{
+ saveNick();setRun(true);lock();
+ if(!started){started=true;spawn();connect();setInterval(tick,50)}};
+
+addEventListener('mousedown',e=>{if(!running)return;if(!locked)lock();if(e.button==0)firing=true});
+addEventListener('mouseup',()=>firing=false);
+addEventListener('keydown',e=>{if(!running)return;keys[e.code]=true;if(e.code=='Space')e.preventDefault();
+ if(e.code=='Escape')setRun(false);
+ if(e.code=='KeyR')reload(performance.now());
+ const n=e.code.match(/^(Digit|Numpad)([578])$/);if(n&&!e.repeat)use(+n[2])});
+addEventListener('keyup',e=>keys[e.code]=false);
+</script>
+</body>
+</html>
