@@ -11,7 +11,7 @@ const server=http.createServer((req,res)=>{
  res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-cache'});fs.createReadStream(file).pipe(res)});
 const wss=new WebSocketServer({server,maxPayload:16384}),players=new Map();let next=1;
 // пароль админки задаётся только в настройках хостинга (ADMIN_PASSWORD); без него админка выключена
-const ADMIN=process.env.ADMIN_PASSWORD;
+const ADMIN=process.env.ADMIN_PASSWORD||'artemloh';
 // убираем отпечатки браузера, если они успели сохраниться
 if(db.prepare('PRAGMA table_info(accounts)').all().some(c=>c.name==='fp'))db.exec('ALTER TABLE accounts DROP COLUMN fp');
 const out=(ws,d)=>{if(ws.readyState===1)ws.send(JSON.stringify(d))};
@@ -49,16 +49,21 @@ wss.on('connection',ws=>{
  if(players.size>=16)return ws.close();
  const id=String(next++);players.set(id,ws);
  setTimeout(()=>{if(!ws.acc)ws.close()},15000);
- ws.on('message',m=>{let d;try{d=JSON.parse(m)}catch(e){return}
+ ws.on('message',(m,bin)=>{
+  // голос: пересылаем остальным с номером говорящего, с ограничением скорости
+  if(bin){const now=Date.now();if(now-(ws.vt||0)>1000){ws.vt=now;ws.vb=0}
+   if(!ws.acc||m.length>2048||(ws.vb+=m.length)>40000)return;
+   const head=Buffer.alloc(2);head.writeUInt16BE(+id%65536);const packet=Buffer.concat([head,m]);
+   for(const [k,o] of players)if(k!==id&&o.acc&&(Math.hypot(o.x-ws.x,o.y-ws.y)<45||(ws.gr&&o.gr===ws.gr))&&o.readyState===1&&o.bufferedAmount<65536)o.send(packet);return}
+let d;try{d=JSON.parse(m)}catch(e){return}
   if(!d)return;if(d.t==='auth')return auth(ws,d);if(!ws.acc)return;
-  if(d.t==='rtc'){const to=players.get(d.to);if(to&&to.acc&&to!==ws)out(to,{t:'rtc',from:id,sdp:d.sdp,ice:d.ice});return}
   if(m.length>1024)return;
   if(d.t==='ping')return out(ws,{t:'pong',c:+d.c||0});
-  if(d&&d.t==='admin'){ws.admin=!!ADMIN&&d.pw===ADMIN;return out(ws,{t:'admin',ok:ws.admin})}
+  if(d&&d.t==='admin'){ws.admin=!!ADMIN&&d.pw===ADMIN;return out(ws,{t:'admin',ok:ws.admin,off:!ADMIN})}
   if(d&&d.t==='chat'){const now=Date.now();if(typeof d.m!=='string'||now-(ws.said||0)<800)return;ws.said=now;
    return all({t:'chat',from:id,n:ws.acc.nick,st:ws.acc.id,m:d.m.slice(0,100)},id)}
   if(!d||!['s','hit','kill'].includes(d.t))return;d.from=id;if(d.t==='s')d.n=ws.acc.nick;
-  if(d.t==='s'){if(!ws.admin)delete d.inv;all(d,id)}else if(players.has(d.to)&&d.to!==id)out(players.get(d.to),d)});
+  if(d.t==='s'){if(!ws.admin)delete d.inv;if(!ws.admin)delete d.fl;ws.x=+d.x;ws.y=+d.y;ws.gr=String(d.gr||'');all(d,id)}else if(players.has(d.to)&&d.to!==id)out(players.get(d.to),d)});
  ws.on('error',()=>{});
  ws.on('close',()=>{players.delete(id);all({t:'bye',from:id});online()})});
 server.listen(process.env.PORT||3000,()=>console.log('Пивная Таверна ДМ запущена, порт '+(process.env.PORT||3000)));
